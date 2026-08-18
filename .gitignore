@@ -1,0 +1,7 @@
+﻿__pycache__/
+*.pyc
+*.pyo
+.env
+capturas/
+*.wav
+*.mp3
