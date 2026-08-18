@@ -8,6 +8,11 @@ import time
 import logging
 import subprocess
 import webbrowser
+import tempfile
+import asyncio
+import io
+import traceback
+import edge_tts
 import pyttsx3
 import speech_recognition as sr
 import pyautogui
@@ -45,6 +50,10 @@ try:
 except Exception as e:
     logger.warning(f"No se pudo inicializar pygame mixer: {e}")
 
+
+# Voz por defecto para Edge-TTS
+VOICE_TTS = "es-CO-GonzaloNeural"
+
 # Rutas de navegadores locales
 chrome_path = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
 brave_path = "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"
@@ -55,53 +64,85 @@ if os.path.exists(brave_path):
     webbrowser.register('brave', None, webbrowser.BackgroundBrowser(brave_path))
 
 
+async def _generar_audio_edge(texto: str, output_file: str):
+    communicate = edge_tts.Communicate(texto, VOICE_TTS)
+    await communicate.save(output_file)
+
+
 def hablar(texto: str):
-    """Función de reproducción por voz (TTS) usando pyttsx3 local"""
+    """Función de reproducción por voz (TTS) usando Edge-TTS neuronal y Pygame mixer"""
     if not texto:
         return
     print(f"🗣️ {texto}")
+    temp_mp3_path = None
     try:
-        pythoncom.CoInitialize()
-        engine = pyttsx3.init()
-        engine.setProperty('rate', 150)
-        engine.say(texto)
-        engine.runAndWait()
-        engine.stop()
-        pythoncom.CoUninitialize()
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as temp_mp3:
+            temp_mp3_path = temp_mp3.name
+
+        try:
+            asyncio.run(_generar_audio_edge(texto, temp_mp3_path))
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                loop.run_until_complete(_generar_audio_edge(texto, temp_mp3_path))
+            finally:
+                loop.close()
+
+        if not pygame.mixer.get_init():
+            pygame.mixer.init()
+
+        pygame.mixer.music.load(temp_mp3_path)
+        pygame.mixer.music.play()
+        while pygame.mixer.music.get_busy():
+            pygame.time.Clock().tick(10)
+
+        pygame.mixer.music.stop()
+        pygame.mixer.music.unload()
     except Exception as e:
         logger.error(f"Error en TTS: {e}")
         print(f">> El texto sería: {texto}")
+    finally:
+        if temp_mp3_path and os.path.exists(temp_mp3_path):
+            try:
+                os.remove(temp_mp3_path)
+            except Exception as e:
+                logger.warning(f"No se pudo eliminar archivo audio temporal: {e}")
 
 
-def escuchar() -> str:
-    """Función de reconocimiento de voz local (STT)"""
-    r = sr.Recognizer()
+def escuchar():
+    """Función de reconocimiento de voz local (STT) optimizada con speech_recognition"""
+    recognizer = sr.Recognizer()
+    recognizer.pause_threshold = 0.6  # Pausa corta para respuesta rápida
+    recognizer.non_speaking_duration = 0.4
+    recognizer.energy_threshold = 300
+    recognizer.dynamic_energy_threshold = True
+
     try:
         with sr.Microphone() as source:
+            print("Ajustando ruido ambiente...")
+            recognizer.adjust_for_ambient_noise(source, duration=0.3)
             print("🎤 Escuchando...")
-            r.pause_threshold = 1.2
-            r.energy_threshold = 300
-            r.dynamic_energy_threshold = True
-            r.adjust_for_ambient_noise(source, duration=1)
-            
-            try:
-                audio = r.listen(source, timeout=5, phrase_time_limit=10)
-            except sr.WaitTimeoutError:
-                print("Tiempo de espera agotado")
-                return ""
-        
-        texto = r.recognize_google(audio, language='es-ES')
-        print(f"👂 Entendí: {texto}")
-        return texto.lower()
+            audio = recognizer.listen(source, timeout=5, phrase_time_limit=10)
+
+        print("Transcribiendo...")
+        texto = recognizer.recognize_google(audio, language="es-ES")
+        print(f"Usuario dijo: {texto}")
+        return texto
+    except sr.WaitTimeoutError:
+        print("Tiempo de espera agotado.")
+        return None
     except sr.UnknownValueError:
-        print("❌ No entendí lo que dijiste.")
-        return ""
-    except sr.RequestError as e:
-        print(f"⚠️ Error de conexión: {e}")
-        return "Error de conexión."
+        print("No se entendió el audio.")
+        return None
     except Exception as e:
-        logger.error(f"Error accediendo al micrófono: {e}")
-        return ""
+        print(f"Error en reconocimiento: {e}")
+        return None
+
+
+
+
+
 
 
 def abrir_aplicacion_local(app_nombre: str) -> str:
